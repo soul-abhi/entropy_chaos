@@ -1,10 +1,32 @@
-*.log
+# Dependencies
 node_modules/
+
+# Build outputs
+*.log
 results/
+
+# Research artifacts (generated, not source)
+*.aux
+*.pdf
+*.png
+IEEEtran.cls
+paper.tex
+
+# Documentation backup
 docs-backup-*.tar.gz
 
-# The two living documents are tracked. doc/ otherwise holds scratch notes and
-# is not part of the published artifact.
-doc/*
-!doc/description.md
-!doc/task.md
+# IDE/editor
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Documentation and papers are kept local
+*.md
+doc/
+docs/
+paper/

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Render architecture.png for the paper and the presentation.
+"""Render architecture.png for documentation and presentation.
 
 Draws the current control loop: the load generator drives Service A through the
 Service DNS name; every pod of both services is scraped individually through a
 headless Service; the risk engine queries Prometheus, publishes its own verdicts
-back as metrics, and on an ALLOW decision deletes a pod through the Kubernetes
+back as metrics, and on an ALLOW decision evicts a pod through the Kubernetes
 API, which the Deployment controller then replaces. Grafana reads Prometheus.
 
 Layout is a ring: the intervention path runs clockwise and the recovery path
@@ -57,7 +57,6 @@ def label(x, y, text, colour="#333", size=6.2, ha="center", va="center"):
                       edgecolor="none", alpha=0.92))
 
 
-# --- workloads --------------------------------------------------------------
 ax.add_patch(Rectangle((2, 38), 24, 30, linewidth=1.0, edgecolor="#9bb8d3",
                        facecolor="#f7fbff", linestyle="--", zorder=0))
 ax.text(14, 65.4, "Instrumented microservices (Kubernetes Deployment)",
@@ -72,56 +71,45 @@ box(2, 8, 24, 20, "Load generator", "4 workers, ~5.6 req/s\nagainst the Service 
     "records status + duration\nof every request", C_CLIENT, C_CLIENT_E,
     title_size=8, sub_size=6.0)
 
-# --- observability ----------------------------------------------------------
 box(34, 44, 24, 20, "Prometheus", ":9090\nscrapes every pod\nevery 5 s", C_METRICS, C_METRICS_E)
 box(34, 8, 24, 20, "Grafana", ":3003\nprovisioned dashboard", C_OBS, C_OBS_E)
 
-# --- decision layer ---------------------------------------------------------
 box(68, 40, 30, 24, "Risk Engine", ":3002   evaluate--act loop every 30 s\n\n"
     "RRS = weighted sum of latency, error,\nCPU and memory\n"
     "state: SAFE / MODERATE / CRITICAL\n"
     "/decision (JSON)   /metrics (Prometheus)", C_CTRL, C_CTRL_E,
     title_size=8, sub_size=6.0)
 
-# --- execution --------------------------------------------------------------
-box(68, 8, 30, 18, "Kubernetes API", "delete one Service A pod\n"
+box(68, 8, 30, 18, "Kubernetes API", "evict one Service A pod\n"
     "(SAFE state + cooldown only)\nDeployment controller self-heals",
     C_K8S, C_K8S_E, title_size=8, sub_size=6.0)
 
-# --- traffic and scraping ---------------------------------------------------
 arrow((14, 28), (14, 38), C_CLIENT_E)
 label(19.5, 33, "5.6 req/s", C_CLIENT_E)
 arrow((26, 56), (34, 58), C_APP_E)
 label(30, 60.2, "scrape\n/metrics", C_APP_E)
 arrow((26, 44), (34, 50), C_APP_E)
 
-# --- analysis ---------------------------------------------------------------
 arrow((58, 58), (68, 57), C_METRICS_E)
 label(63, 60.6, "PromQL\nquery", C_METRICS_E)
 
-# --- the gate publishes its own verdicts back -------------------------------
 arrow((68, 46), (58, 47), C_CTRL_E)
 label(63, 51.5, "/metrics", C_CTRL_E)
 
-# --- decision to execution --------------------------------------------------
 arrow((83, 40), (83, 26), C_CTRL_E)
 label(83, 33, "ALLOW_CHAOS", C_CTRL_E)
 
-# --- intervention reaches the workload, recovery returns along the margin ----
-# The return path runs down the right, along the bottom, and up the left margin
-# so it reaches Service A without crossing any box.
+# The return path is routed round the margins so it crosses no box.
 arrow((68, 14), (60, 14), C_K8S_E, style="-")
 arrow((60, 14), (60, 3), C_K8S_E, style="-")
 arrow((60, 3), (0.6, 3), C_K8S_E)
-label(34, 0.6, "pod deleted  ->  Kubernetes recreates it (~1-2 s)", C_K8S_E, size=6.2)
+label(34, 0.6, "pod evicted  ->  Kubernetes recreates it (~1-2 s)", C_K8S_E, size=6.2)
 arrow((0.6, 3), (0.6, 57), C_K8S_E, style="-")
 arrow((0.6, 57), (4, 57), C_K8S_E)
 
-# --- dashboard reads the store ---------------------------------------------
 arrow((46, 28), (46, 44), C_OBS_E)
 label(46, 36, "dashboard\nqueries", C_OBS_E)
 
-# --- fail-closed annotation -------------------------------------------------
 ax.text(50, 71.5, "fail closed: if any metric is unavailable, state UNKNOWN and chaos is BLOCKED",
         ha="center", va="center", fontsize=6.2, color="#b71c1c",
         bbox=dict(boxstyle="round,pad=0.35", facecolor="#fdf3f3",

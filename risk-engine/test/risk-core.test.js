@@ -1,5 +1,3 @@
-// risk-core.test.js — unit tests for the pure scoring/decision logic.
-// Run with: node --test  (Node's built-in runner, no extra dependencies).
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
@@ -32,7 +30,6 @@ test('normalizeMetrics maps mixed units onto 0-100', () => {
         cpu: 0,
         memory: 0,
     });
-    // latency /10, error *2, cpu & memory passthrough.
     assert.deepEqual(normalizeMetrics({ latencyMs: 400, errorRatePercent: 5, cpuPercent: 20, memoryPercent: 40 }), {
         latency: 40,
         errorRate: 10,
@@ -50,12 +47,11 @@ test('normalizeMetrics caps each signal at 100', () => {
 });
 
 test('calculateRRS is a weighted sum using defaults', () => {
-    // all-zero -> 0, all-100 -> 100.
     const zero = { latency: 0, errorRate: 0, cpu: 0, memory: 0 };
     const max = { latency: 100, errorRate: 100, cpu: 100, memory: 100 };
     assert.equal(calculateRRS(zero), 0);
     assert.equal(calculateRRS(max), 100);
-    // 0.35*40 + 0.35*10 + 0.2*20 + 0.1*40 = 14 + 3.5 + 4 + 4 = 25.5
+    // 0.35*40 + 0.35*10 + 0.2*20 + 0.1*40 = 25.5
     assert.equal(
         calculateRRS({ latency: 40, errorRate: 10, cpu: 20, memory: 40 }),
         25.5
@@ -82,9 +78,7 @@ test('decisionFromState only allows chaos in SAFE state', () => {
     assert.equal(decisionFromState('UNKNOWN'), 'BLOCK_CHAOS');
 });
 
-// Regression guard for the former FLAGGED-01 bug: with the tuned defaults
-// (5% baseline failure rate, error-norm *2), a healthy Service A must score
-// SAFE so the adaptive chaos loop can actually fire.
+// Regression: a healthy baseline must reach SAFE, or chaos never fires.
 test('default healthy baseline reaches SAFE -> ALLOW_CHAOS (regression)', () => {
     const raw = { latencyMs: 400, errorRatePercent: 5, cpuPercent: 5, memoryPercent: 20 };
     const rrs = calculateRRS(normalizeMetrics(raw), DEFAULT_WEIGHTS);
@@ -99,8 +93,6 @@ test('default unhealthy baseline must block chaos', () => {
     assert.equal(decisionFromState(classifySystem(rrs)), 'BLOCK_CHAOS');
 });
 
-// Weights that do not sum to one would silently move the SAFE/MODERATE/CRITICAL
-// boundaries, since RRS is only bounded by [0,100] when the weights sum to one.
 test('weightWarning accepts a well-formed weight set', () => {
     assert.equal(weightWarning({}), null);
     assert.equal(weightWarning({ W1: '0.5', W2: '0.3', W3: '0.1', W4: '0.1' }), null);

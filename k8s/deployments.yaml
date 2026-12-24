@@ -8,9 +8,21 @@ kind: Role
 metadata:
   name: risk-engine-pod-manager
 rules:
+  # No delete right: eviction is the only way out, so disruption budgets apply.
   - apiGroups: [""]
     resources: ["pods"]
-    verbs: ["get", "list", "watch", "delete"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["pods/eviction"]
+    verbs: ["create"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    resourceNames: ["service-a"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["risk-engine-state"]
+    verbs: ["get", "update"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -23,6 +35,22 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
   name: risk-engine-pod-manager
+---
+# Deliberately has no data, so re-applying the manifests keeps the stored state.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: risk-engine-state
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: service-a
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: service-a
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -38,6 +66,13 @@ spec:
       labels:
         app: service-a
     spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: service-a
           image: adaptive-chaos-service-a:local
@@ -45,10 +80,32 @@ spec:
           env:
             - name: FAILURE_RATE
               value: "0.05"
+            - name: SERVICE_B_URL
+              value: "http://service-b:3001"
+            - name: DEPENDENCY_TIMEOUT_MS
+              value: "2000"
+            - name: DEPENDENCY_MAX_RETRIES
+              value: "2"
+            - name: DEPENDENCY_RETRY_DELAY_MS
+              value: "100"
           ports:
             - containerPort: 3000
-          # The limit is what the memory signal is measured against: without it
-          # the container reports its usage as a fraction of the node's RAM.
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 3000
+            periodSeconds: 2
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 3000
+            periodSeconds: 10
+            timeoutSeconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
           resources:
             requests:
               cpu: 50m
@@ -71,12 +128,38 @@ spec:
       labels:
         app: service-b
     spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: service-b
           image: adaptive-chaos-service-b:local
           imagePullPolicy: Never
+          env:
+            - name: FAILURE_RATE
+              value: "0.0"
           ports:
             - containerPort: 3001
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 3001
+            periodSeconds: 2
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 3001
+            periodSeconds: 10
+            timeoutSeconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
           resources:
             requests:
               cpu: 50m
@@ -91,6 +174,9 @@ metadata:
   name: risk-engine
 spec:
   replicas: 1
+  # Never two engines at once: both could decide to evict.
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: risk-engine
@@ -100,19 +186,32 @@ spec:
         app: risk-engine
     spec:
       serviceAccountName: risk-engine-sa
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: risk-engine
           image: adaptive-chaos-risk-engine:local
           imagePullPolicy: Never
           env:
             - name: PROMETHEUS_URL
-              value: http://prometheus:9090
+              value: "http://prometheus:9090"
             - name: CHAOS_TARGET_LABEL
-              value: app=service-a
+              value: "app=service-a"
+            - name: TARGET_SERVICE
+              value: "service-a"
+            - name: TARGET_NAMESPACE
+              value: "default"
             - name: CHECK_INTERVAL_MS
               value: "30000"
-            - name: CHAOS_COOLDOWN_MS
-              value: "90000"
+            - name: METRICS_SOURCE
+              value: "prometheus"
+            # The demo and campaign scripts switch this to "live" and restore it.
+            - name: EXECUTION_MODE
+              value: "dry-run"
             - name: W1
               value: "0.35"
             - name: W2
@@ -121,12 +220,46 @@ spec:
               value: "0.20"
             - name: W4
               value: "0.10"
-            - name: DEMO_SAFE_MODE
-              value: "false"
-            - name: TARGET_SERVICE
-              value: service-a
+            - name: ALLOWED_SELECTORS
+              value: "app=service-a"
+            - name: ALLOWED_NAMESPACES
+              value: "default"
+            - name: ALLOWED_WORKLOAD_TYPES
+              value: "deployment"
+            - name: SAFETY_MAX_ERROR_RATE_PERCENT
+              value: "10"
+            - name: SAFETY_MAX_LATENCY_MS
+              value: "2000"
+            - name: SAFETY_MAX_CPU_PERCENT
+              value: "90"
+            - name: SAFETY_MAX_MEMORY_PERCENT
+              value: "90"
+            - name: SAFETY_MIN_REPLICAS_READY
+              value: "2"
+            - name: SAFETY_MAX_CONCURRENT_EXPERIMENTS
+              value: "1"
+            - name: SAFETY_EXPERIMENT_BUDGET_PER_HOUR
+              value: "10"
+            - name: SAFETY_COOLDOWN_MS
+              value: "90000"
           ports:
             - containerPort: 3002
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 3002
+            periodSeconds: 2
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 3002
+            periodSeconds: 10
+            timeoutSeconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
           resources:
             requests:
               cpu: 50m

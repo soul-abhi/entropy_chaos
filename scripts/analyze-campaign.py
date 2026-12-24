@@ -2,7 +2,7 @@
 """Summarise a campaign run directory produced by scripts/run-campaign.sh.
 
 Reads each arm's engine logs and client stats from results/ and prints the
-per-arm aggregates used in the paper's results table, plus a machine-readable
+per-arm aggregates used in the evaluation results table, plus a machine-readable
 summary at results/summary.json.
 
 Usage: python3 scripts/analyze-campaign.py [results-dir]
@@ -11,48 +11,22 @@ Standard library only.
 """
 import json
 import os
-import re
 import sys
 from collections import Counter
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from campaign_log import parse_engine_log  # noqa: E402
+
 ARMS = ["baseline", "degraded", "obs-loss", "ungated"]
-
-STATE_RE = re.compile(r"Current System State: (\w+)")
-RRS_RE = re.compile(r"Current RRS: ([0-9.]+)")
-ACTION_RE = re.compile(r"Chaos Action: (\S+)")
+BLOCKED_ACTIONS = ["SKIPPED", "BLOCKED_OBSERVABILITY_LOSS", "BLOCKED_SAFETY", "BLOCKED_PDB_LIMIT"]
 
 
-def parse_engine_log(path):
-    """Return the cycles recorded in one run's engine log."""
-    cycles = []
-    state = rrs = action = None
-
+def count_injections(path):
+    """Pods deleted by the schedule-driven injector of the ungated arm."""
+    if not os.path.exists(path):
+        return 0
     with open(path, errors="replace") as handle:
-        for line in handle:
-            state_match = STATE_RE.search(line)
-            rrs_match = RRS_RE.search(line)
-            action_match = ACTION_RE.search(line)
-
-            if rrs_match:
-                rrs = float(rrs_match.group(1))
-            elif state_match:
-                state = state_match.group(1)
-            elif action_match and state:
-                action = action_match.group(1)
-                cycles.append({
-                    "state": state,
-                    "rrs": rrs,
-                    "action": "DELETED_POD" if action.startswith("DELETED_POD") else action,
-                })
-                state = rrs = action = None
-
-            # Fail-closed cycles never log an RRS or a Chaos Action line.
-            elif "fail-closed" in line:
-                cycles.append({"state": "UNKNOWN", "rrs": None,
-                               "action": "BLOCKED_OBSERVABILITY_LOSS"})
-                state = rrs = action = None
-
-    return cycles
+        return sum("ungated injection: deleted" in line for line in handle)
 
 
 def summarise_arm(results_dir, arm):
@@ -86,6 +60,11 @@ def summarise_arm(results_dir, arm):
                          if rrs_values else None),
         }
 
+        entry["injected"] = count_injections(
+            os.path.join(results_dir, f"{arm}-run{run_number}-injections.log"))
+        if actions.get("DRY_RUN_WOULD_EVICT"):
+            print(f"warning: {arm} run{run_number} was recorded in dry-run mode", file=sys.stderr)
+
         if os.path.exists(client):
             with open(client) as handle:
                 entry["client"] = json.load(handle)
@@ -110,12 +89,10 @@ def main():
         if not runs:
             continue
 
-        deleted = [r["actions"].get("DELETED_POD", 0) for r in runs]
-        blocked = [r["actions"].get("SKIPPED", 0) +
-                   r["actions"].get("BLOCKED_OBSERVABILITY_LOSS", 0) for r in runs]
+        deleted = [r["actions"].get("EVICTED_POD", 0) + r["injected"] for r in runs]
+        blocked = [sum(r["actions"].get(a, 0) for a in BLOCKED_ACTIONS) for r in runs]
         cooldown = [r["actions"].get("SKIPPED_COOLDOWN", 0) for r in runs]
 
-        # State mix as a percentage of each run's cycles.
         state_keys = ["SAFE", "MODERATE", "CRITICAL", "UNKNOWN"]
         state_pct = {
             key: mean([

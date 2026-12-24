@@ -1,13 +1,10 @@
-FROM node:20-alpine
+FROM node:24-alpine
 
-RUN apk add --no-cache kubectl
-
+ENV NODE_ENV=production
 WORKDIR /app
 COPY package.json ./
-RUN npm install --omit=dev
-COPY index.js ./
-COPY risk-core.js ./
-COPY metrics.js ./
+COPY *.js ./
 
+USER node
 EXPOSE 3002
-CMD ["npm", "start"]
+CMD ["node", "index.js"]

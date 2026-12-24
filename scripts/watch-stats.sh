@@ -1,15 +1,8 @@
 #!/usr/bin/env bash
+# Live view of client-visible outcomes from the load generator's GET /stats.
 #
-# watch-stats.sh — live view of the load generator's client-visible outcomes.
-#
-# Renders GET /stats, which records the HTTP status and duration of every
-# request the in-cluster client made. This is the "did the user notice" side of
-# the experiment, as opposed to the gate's own view of the system.
-#
-# Usage:
-#   kubectl port-forward svc/loadgen 3005:3005 &
-#   bash scripts/watch-stats.sh [port] [interval-seconds]
-#
+# Usage: kubectl port-forward svc/loadgen 3005:3005 &
+#        bash scripts/watch-stats.sh [port] [interval-seconds]
 set -uo pipefail
 
 PORT="${1:-3005}"
@@ -19,8 +12,7 @@ URL="http://localhost:${PORT}/stats"
 FMT="$(mktemp)"
 trap 'rm -f "$FMT"' EXIT
 
-# Written via a quoted heredoc so the Python is taken verbatim: no shell
-# expansion, and no quoting hazards from embedding it in python3 -c.
+# Quoted heredoc: the shell expands nothing, so the URL comes via the environment.
 cat > "$FMT" <<'PY'
 import json, os, sys, time
 from datetime import datetime
@@ -32,8 +24,6 @@ except Exception:
     print("  (no parsable data yet)")
     raise SystemExit
 
-# The heredoc is quoted so nothing is expanded by the shell; the URL arrives
-# through the environment instead.
 url = os.environ.get("LOADGEN_URL", "")
 
 G, Y, R, D, B, X = "\033[32m", "\033[33m", "\033[31m", "\033[2m", "\033[1m", "\033[0m"

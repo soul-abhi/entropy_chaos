@@ -1,15 +1,7 @@
-// metrics.js
-// Prometheus text exposition for the gate itself, so the controller's own
-// behaviour can be graphed rather than only read from /decision.
-//
-// Hand-rolled rather than using prom-client: the surface is a handful of gauges
-// and counters, and the risk engine is the one component whose dependency
-// footprint should stay minimal — it is the process holding pod-delete
-// permission, and every dependency it does not take is one that cannot be used
-// against the cluster. The output is the standard text exposition format, so
-// Prometheus scrapes it like any other target.
+// Hand-written instead of prom-client: this process can delete pods, so its
+// dependency surface is kept minimal.
 
-// Encoded as numbers so a Grafana panel can colour thresholds directly.
+// Numeric so Grafana can apply thresholds.
 const STATE_CODES = { SAFE: 0, MODERATE: 1, CRITICAL: 2, UNKNOWN: 3 };
 
 function createMetrics() {
@@ -18,16 +10,17 @@ function createMetrics() {
         lastRrs: null,
         lastState: 'UNKNOWN',
         decisions: { allow: 0, block: 0 },
-        actions: { deleted: 0, cooldown_skip: 0, blocked: 0, failed: 0 },
+        actions: { evicted: 0, simulated: 0, cooldown_skip: 0, blocked: 0, failed: 0 },
         observation: { latencyMs: null, errorRatePercent: null, cpuPercent: null, memoryPercent: null },
     };
 }
 
 function classifyAction(chaosAction) {
     if (!chaosAction) return null;
-    if (chaosAction.startsWith('DELETED_POD')) return 'deleted';
+    if (chaosAction.startsWith('EVICTED_POD')) return 'evicted';
+    if (chaosAction.startsWith('DRY_RUN_WOULD_EVICT')) return 'simulated';
     if (chaosAction === 'SKIPPED_COOLDOWN') return 'cooldown_skip';
-    if (chaosAction === 'SKIPPED' || chaosAction === 'BLOCKED_OBSERVABILITY_LOSS') return 'blocked';
+    if (chaosAction === 'SKIPPED' || chaosAction.startsWith('BLOCKED_')) return 'blocked';
     if (chaosAction === 'FAILED') return 'failed';
     return null;
 }
@@ -43,9 +36,7 @@ function record(metrics, decision) {
     const action = classifyAction(decision.chaosAction);
     if (action) metrics.actions[action] += 1;
 
-    // A fail-closed cycle reports null metrics; keep the previous observation
-    // rather than overwriting it with NaN, which would erase the last known
-    // values from the dashboard exactly when observability was lost.
+    // Fail-closed cycles carry null metrics; keep the last observed values.
     if (decision.rawMetrics) {
         for (const key of Object.keys(metrics.observation)) {
             const value = decision.rawMetrics[key];

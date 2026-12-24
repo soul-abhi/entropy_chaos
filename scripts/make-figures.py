@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerate the paper's figures from a campaign run directory.
+"""Regenerate evaluation figures from a campaign run directory.
 
 Produces:
   rrs-timeseries.png   RRS and the resulting chaos action per cycle, with every
@@ -18,7 +18,6 @@ Requires matplotlib.
 """
 import json
 import os
-import re
 import sys
 
 import matplotlib
@@ -26,9 +25,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
 
-STATE_RE = re.compile(r"Current System State: (\w+)")
-RRS_RE = re.compile(r"Current RRS: ([0-9.]+)")
-ACTION_RE = re.compile(r"Chaos Action: (\S+)")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from campaign_log import parse_engine_log  # noqa: E402
 
 COLOURS = {
     "baseline": "#2e7d32",
@@ -36,30 +34,6 @@ COLOURS = {
     "obs-loss": "#6a1b9a",
     "ungated": "#b71c1c",
 }
-
-
-def parse_engine_log(path):
-    cycles = []
-    state = rrs = None
-    with open(path, errors="replace") as handle:
-        for line in handle:
-            if (match := RRS_RE.search(line)):
-                rrs = float(match.group(1))
-            elif (match := STATE_RE.search(line)):
-                state = match.group(1)
-            elif (match := ACTION_RE.search(line)) and state:
-                action = match.group(1)
-                cycles.append({
-                    "state": state,
-                    "rrs": rrs,
-                    "action": "DELETED_POD" if action.startswith("DELETED_POD") else action,
-                })
-                state = rrs = None
-            elif "fail-closed" in line:
-                cycles.append({"state": "UNKNOWN", "rrs": None,
-                               "action": "BLOCKED_OBSERVABILITY_LOSS"})
-                state = rrs = None
-    return cycles
 
 
 def load_arm(results_dir, arm):
@@ -83,7 +57,7 @@ def load_client(results_dir, arm):
 
 
 def action_marker_y(action):
-    if action == "DELETED_POD":
+    if action == "EVICTED_POD":
         return 1.0
     if action == "SKIPPED_COOLDOWN":
         return 0.5
@@ -117,8 +91,7 @@ def figure_rrs(results_dir, arms, cycles_per_run=8):
                          "-o", color=COLOURS[arm], linewidth=1.0, markersize=3,
                          alpha=0.65)
 
-            # Every cycle gets an action marker, including the fail-closed ones,
-            # which have no RRS to plot in the upper panel.
+            # Fail-closed cycles have no RRS but still get an action marker.
             for x, cycle in zip(xs, run):
                 ax2.plot(x, action_marker_y(cycle["action"]), "o",
                          color=COLOURS[arm], markersize=3.5, alpha=0.65)
@@ -146,7 +119,7 @@ def figure_rrs(results_dir, arms, cycles_per_run=8):
     ], fontsize=6.5, loc="upper left", framealpha=0.95)
 
     ax2.set_yticks([0, 0.5, 1])
-    ax2.set_yticklabels(["blocked", "cooldown", "pod deleted"], fontsize=7.5)
+    ax2.set_yticklabels(["blocked", "cooldown", "pod evicted"], fontsize=7.5)
     ax2.set_ylim(-0.35, 1.35)
     ax2.set_xlabel("Control cycle within each run (repeats overlaid)")
 

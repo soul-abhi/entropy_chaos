@@ -1,30 +1,11 @@
 #!/usr/bin/env bash
-#
-# kill.sh — stop everything this project starts, in escalating tiers.
-#
-# Every object is addressed by name or taken from k8s/*.yaml rather than by
-# label selector: the project's Deployments are not consistently labelled, so a
-# selector would miss most of them, and a broader one would reach unrelated
-# workloads in the same namespace.
-#
-# Usage:
-#   bash scripts/kill.sh                 # dry run — print the plan, change nothing
-#   bash scripts/kill.sh --stop          # scale the project's Deployments to 0
-#   bash scripts/kill.sh --port-forwards # kill this project's port-forward processes
-#   bash scripts/kill.sh --delete        # delete the project's cluster objects
-#   bash scripts/kill.sh --images        # remove the four built images
-#   bash scripts/kill.sh --minikube      # stop the minikube cluster
-#   bash scripts/kill.sh --all           # all of the above
-#   bash scripts/kill.sh --local         # also kill local `node` dev processes
-#
-#   -y, --yes    skip the confirmation prompt
-#
+
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 K8S_DIR="$REPO_ROOT/k8s"
 
-MANIFESTS=(prometheus.yaml grafana.yaml services.yaml deployments.yaml loadgen.yaml)
+MANIFESTS=(prometheus.yaml grafana.yaml services.yaml deployments.yaml loadgen.yaml network-policies.yaml)
 DEPLOYMENTS=(service-a service-b risk-engine prometheus grafana loadgen)
 SERVICES=(service-a service-b risk-engine prometheus grafana loadgen)
 IMAGES=(
@@ -33,13 +14,31 @@ IMAGES=(
     adaptive-chaos-risk-engine:local
     adaptive-chaos-loadgen:local
 )
-# Left behind by an earlier loadgen manifest revision and no longer in k8s/.
-ORPHAN_CONFIGMAPS=(loadgen-script)
-# Local dev processes started from this checkout, e.g. `node service-a/index.js`.
+# Created by earlier versions; no longer in k8s/.
+ORPHAN_CONFIGMAPS=(loadgen-script risk-engine-cooldown risk-engine-experiments)
 LOCAL_NODE_PATTERN='node .*(service-a|service-b|risk-engine|loadgen|chaos-module)/'
 
 DO_STOP=false DO_DELETE=false DO_PF=false DO_IMAGES=false DO_MINIKUBE=false DO_LOCAL=false
 ASSUME_YES=false
+
+usage() {
+    cat <<'USAGE'
+Stop everything this project starts, in escalating tiers. Objects are addressed
+by name, not label selector, so unrelated workloads are never matched.
+
+Usage:
+  bash scripts/kill.sh                  # dry run: print the plan, change nothing
+  bash scripts/kill.sh --stop           # scale the project's Deployments to 0
+  bash scripts/kill.sh --port-forwards  # kill this project's port-forwards
+  bash scripts/kill.sh --delete         # delete the project's cluster objects
+  bash scripts/kill.sh --images         # remove the four built images
+  bash scripts/kill.sh --minikube       # stop the minikube cluster
+  bash scripts/kill.sh --all            # all of the above
+  bash scripts/kill.sh --local          # also kill local node dev processes
+
+  -y, --yes    skip the confirmation prompt
+USAGE
+}
 
 for arg in "$@"; do
     case "$arg" in
@@ -51,7 +50,7 @@ for arg in "$@"; do
         --local)         DO_LOCAL=true ;;
         --all)           DO_STOP=true DO_DELETE=true DO_PF=true DO_IMAGES=true DO_MINIKUBE=true ;;
         -y|--yes)        ASSUME_YES=true ;;
-        -h|--help)       sed -n '2,20p' "${BASH_SOURCE[0]}"; exit 0 ;;
+        -h|--help)       usage; exit 0 ;;
         *) printf 'unknown option: %s\n' "$arg" >&2; exit 2 ;;
     esac
 done
@@ -67,7 +66,6 @@ die()   { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 
 cluster_reachable() { kubectl get nodes >/dev/null 2>&1; }
 
-# ---------------------------------------------------------------- dry run ----
 if ! $DO_STOP && ! $DO_DELETE && ! $DO_PF && ! $DO_IMAGES && ! $DO_MINIKUBE && ! $DO_LOCAL; then
     banner "kill.sh — dry run (nothing will change)"
     note "No action selected, so this is a plan only. Add a flag to act."
@@ -92,7 +90,6 @@ if ! $DO_STOP && ! $DO_DELETE && ! $DO_PF && ! $DO_IMAGES && ! $DO_MINIKUBE && !
     exit 0
 fi
 
-# ---------------------------------------------------------------- confirm ----
 if ! $ASSUME_YES; then
     banner "This will change state"
     note ""
@@ -114,7 +111,6 @@ if ! $ASSUME_YES; then
     esac
 fi
 
-# ------------------------------------------------------------ stop (safe) ----
 if $DO_STOP; then
     banner "Scaling the project's Deployments to 0"
     if ! cluster_reachable; then
@@ -132,7 +128,6 @@ if $DO_STOP; then
     fi
 fi
 
-# --------------------------------------------------------- port-forwards ----
 if $DO_PF; then
     banner "Killing port-forward processes"
     killed=0
@@ -145,7 +140,6 @@ if $DO_PF; then
     [ "$killed" -eq 0 ] && note "none running"
 fi
 
-# ---------------------------------------------------------------- delete ----
 if $DO_DELETE; then
     banner "Deleting the project's objects"
     if ! cluster_reachable; then
@@ -165,17 +159,18 @@ if $DO_DELETE; then
                     && note "deleted      configmap/$c (orphan)" || warn "failed       configmap/$c"
             fi
         done
-        note "restore with: kubectl apply -f k8s/*.yaml  (see doc/description.md section 5.2)"
+        kubectl delete secret grafana-credentials --ignore-not-found >/dev/null 2>&1 \
+            && note "deleted      secret/grafana-credentials" || warn "failed       secret/grafana-credentials"
+        note "restore with: bash scripts/showcase.sh"
     fi
 fi
 
-# ---------------------------------------------------------------- images ----
 if $DO_IMAGES; then
     banner "Removing built images"
     if ! command -v docker >/dev/null 2>&1; then
         warn "docker not found — skipped"
     else
-        # The images live in minikube's daemon, so point the shell at it first.
+        # The images live in minikube's Docker daemon.
         eval "$(minikube -p minikube docker-env --shell bash 2>/dev/null)" || true
         for i in "${IMAGES[@]}"; do
             if docker image inspect "$i" >/dev/null 2>&1; then
@@ -187,7 +182,6 @@ if $DO_IMAGES; then
     fi
 fi
 
-# ----------------------------------------------------------------- local ----
 if $DO_LOCAL; then
     banner "Killing local node processes"
     matches=$(pgrep -af "$LOCAL_NODE_PATTERN" 2>/dev/null)
@@ -199,7 +193,6 @@ if $DO_LOCAL; then
     fi
 fi
 
-# -------------------------------------------------------------- minikube ----
 if $DO_MINIKUBE; then
     banner "Stopping minikube"
     if ! command -v minikube >/dev/null 2>&1; then
@@ -212,5 +205,5 @@ fi
 
 banner "Done"
 if $DO_DELETE; then
-    note "objects removed — re-apply k8s/ to bring the stack back (doc/description.md section 5.2)"
+    note "objects removed — bring the stack back with: bash scripts/showcase.sh"
 fi

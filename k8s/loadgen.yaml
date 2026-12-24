@@ -2,8 +2,6 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: loadgen
-  labels:
-    app: loadgen
 spec:
   replicas: 1
   selector:
@@ -14,19 +12,42 @@ spec:
       labels:
         app: loadgen
     spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: loadgen
           image: adaptive-chaos-loadgen:local
           imagePullPolicy: Never
           env:
             - name: TARGET_URL
-              value: http://service-a:3000/api
+              value: "http://service-a:3000/api"
             - name: WORKERS
               value: "4"
             - name: TARGET_RPS
               value: "5.6"
           ports:
             - containerPort: 3005
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 3005
+            periodSeconds: 2
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 3005
+            periodSeconds: 10
+            timeoutSeconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
           resources:
             requests:
               cpu: 50m

@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Tests and syntax
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '24'
+
+      - name: Test risk-engine
+        run: node --test
+        working-directory: ./risk-engine
+
+      - name: Test loadgen
+        run: npm ci && node --test
+        working-directory: ./loadgen
+
+      - name: Check syntax
+        run: |
+          find . -name '*.js' -not -path '*/node_modules/*' -print0 | xargs -0 -n1 node --check
+          for script in scripts/*.sh; do bash -n "$script"; done
+          python3 -m compileall -q scripts
+
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '24'
+
+      - name: Audit every package
+        run: |
+          for app in service-a service-b risk-engine loadgen; do
+            (cd "$app" && npm audit --package-lock-only --audit-level=moderate)
+          done
+
+  k8s-validate:
+    name: Kubernetes manifest validation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install kubeconform
+        run: |
+          curl -sSLO https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz
+          echo '95f14e87aa28c09d5941f11bd024c1d02fdc0303ccaa23f61cef67bc92619d73  kubeconform-linux-amd64.tar.gz' | sha256sum -c
+          tar xzf kubeconform-linux-amd64.tar.gz kubeconform
+
+      - name: Validate manifests
+        run: ./kubeconform -strict -summary ./k8s/*.yaml
+
+  docker-build:
+    name: Docker build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Build images
+        run: |
+          for app in service-a service-b risk-engine loadgen; do
+            docker build -t "adaptive-chaos-$app:test" "./$app"
+          done

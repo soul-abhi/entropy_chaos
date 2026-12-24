@@ -3,8 +3,7 @@ const { execFileSync } = require('child_process');
 const targetLabel = process.argv[2] || 'app=service-a';
 const KUBECTL_TIMEOUT_MS = Number(process.env.KUBECTL_TIMEOUT_MS || 10000);
 
-// Argument-array invocation, not a shell string: the selector arrives from the
-// command line, so it must never be interpreted as shell syntax.
+// Argument array, never a shell string: the selector comes from the command line.
 function kubectl(args) {
     return execFileSync('kubectl', args, {
         encoding: 'utf-8',

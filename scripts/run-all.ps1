@@ -1,19 +1,5 @@
-# run-all.ps1 — Windows one-click launcher for the whole stack.
-#
-# Validates the toolchain, starts minikube, builds the images, applies the
-# manifests, and opens the port-forwards (and optionally the dashboard).
-#
-# NOTE: this launcher builds three images and applies four manifests — it does
-# NOT build adaptive-chaos-loadgen:local and does NOT apply k8s/loadgen.yaml.
-# A cluster started this way has no traffic source, so the gate reports UNKNOWN
-# / BLOCK_CHAOS until the load generator is started by hand:
-#     kubectl scale deployment/loadgen --replicas=1
-# The full documented run path is doc/description.md section 5.
-#
-# Usage:
-#   powershell -ExecutionPolicy Bypass -File .\scripts\run-all.ps1
-#   ... -SkipBuild      skip the image builds
-#   ... -NoDashboard    do not open the minikube dashboard
+# Windows launcher for the whole stack.
+# Usage: powershell -ExecutionPolicy Bypass -File .\scripts\run-all.ps1 [-SkipBuild] [-NoDashboard]
 
 param(
     [switch]$SkipBuild,
@@ -81,13 +67,23 @@ if (-not $SkipBuild) {
     docker build -t adaptive-chaos-service-a:local .\service-a | Out-Host
     docker build -t adaptive-chaos-service-b:local .\service-b | Out-Host
     docker build -t adaptive-chaos-risk-engine:local .\risk-engine | Out-Host
+    docker build -t adaptive-chaos-loadgen:local .\loadgen | Out-Host
 }
 
 Write-Step 'Deploying Kubernetes manifests'
-kubectl apply -f .\k8s\prometheus.yaml | Out-Host
-kubectl apply -f .\k8s\grafana.yaml | Out-Host
-kubectl apply -f .\k8s\services.yaml | Out-Host
-kubectl apply -f .\k8s\deployments.yaml | Out-Host
+if (-not (kubectl get secret grafana-credentials --ignore-not-found)) {
+    $bytes = New-Object byte[] 24
+    [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+    $password = [Convert]::ToBase64String($bytes) -replace '[/+=]', ''
+    kubectl create secret generic grafana-credentials --from-literal=admin-user=admin --from-literal=admin-password=$password | Out-Host
+}
+foreach ($manifest in 'deployments', 'services', 'prometheus', 'grafana', 'loadgen', 'network-policies') {
+    kubectl apply -f ".\k8s\$manifest.yaml" | Out-Host
+}
+# The image tags do not change between builds, so pods must be restarted to pick them up.
+foreach ($app in 'service-a', 'service-b', 'risk-engine', 'loadgen') {
+    kubectl rollout restart "deployment/$app" | Out-Host
+}
 
 Write-Step 'Waiting for rollouts'
 kubectl rollout status deployment/service-a --timeout=180s | Out-Host
@@ -95,11 +91,13 @@ kubectl rollout status deployment/service-b --timeout=180s | Out-Host
 kubectl rollout status deployment/risk-engine --timeout=180s | Out-Host
 kubectl rollout status deployment/prometheus --timeout=180s | Out-Host
 kubectl rollout status deployment/grafana --timeout=180s | Out-Host
+kubectl rollout status deployment/loadgen --timeout=120s | Out-Host
 
 Write-Step 'Opening helper terminals'
 Start-ProjectTerminal -Title 'Adaptive Chaos - Prometheus PortForward' -Command 'kubectl port-forward svc/prometheus 9090:9090' -ProjectRoot $projectRoot
 Start-ProjectTerminal -Title 'Adaptive Chaos - Service A PortForward' -Command 'kubectl port-forward svc/service-a 3000:3000' -ProjectRoot $projectRoot
 Start-ProjectTerminal -Title 'Adaptive Chaos - Risk Engine PortForward' -Command 'kubectl port-forward svc/risk-engine 3002:3002' -ProjectRoot $projectRoot
+Start-ProjectTerminal -Title 'Adaptive Chaos - LoadGen PortForward' -Command 'kubectl port-forward svc/loadgen 3005:3005' -ProjectRoot $projectRoot
 Start-ProjectTerminal -Title 'Adaptive Chaos - Risk Engine Logs' -Command 'kubectl logs deployment/risk-engine -f' -ProjectRoot $projectRoot
 
 if (-not $NoDashboard) {
@@ -107,8 +105,10 @@ if (-not $NoDashboard) {
 }
 
 Write-Step 'Demo URLs'
-Write-Host 'Prometheus GUI:   http://localhost:9090'
-Write-Host 'Service A API:    http://localhost:3000/api'
-Write-Host 'Risk decision API:http://localhost:3002/decision'
+Write-Host 'Prometheus GUI:        http://localhost:9090'
+Write-Host 'Service A API:         http://localhost:3000/api'
+Write-Host 'Risk decision API:     http://localhost:3002/decision'
+Write-Host 'LoadGen stats API:     http://localhost:3005/stats'
+Write-Host 'Grafana:               http://localhost:3003 (user admin, password in the grafana-credentials secret)'
 Write-Host ''
-Write-Host 'Emergency one-click run complete.' -ForegroundColor Green
+Write-Host 'One-click run complete.' -ForegroundColor Green

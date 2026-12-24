@@ -1,9 +1,11 @@
-FROM node:20-alpine
+FROM node:24-alpine
 
+ENV NODE_ENV=production
 WORKDIR /app
-COPY package.json ./
-RUN npm install --omit=dev
-COPY index.js ./
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
+COPY *.js ./
 
+USER node
 EXPOSE 3005
-CMD ["npm", "start"]
+CMD ["node", "index.js"]

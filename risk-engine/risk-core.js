@@ -1,8 +1,3 @@
-// risk-core.js
-// Pure, dependency-free scoring and decision helpers. No server, no I/O, no
-// Prometheus — kept separate from index.js so the decision math is unit-testable
-// and can later back both the Safety Controller and experiment selection.
-
 const DEFAULT_WEIGHTS = {
     latency: 0.35,
     errorRate: 0.35,
@@ -13,7 +8,6 @@ const DEFAULT_WEIGHTS = {
 const SAFE_THRESHOLD = 40;
 const CRITICAL_THRESHOLD = 70;
 
-// Weights are read from the process environment (W1..W4) with these defaults.
 const WEIGHT_SUM_TOLERANCE = 0.001;
 
 function loadWeights(env) {
@@ -28,11 +22,8 @@ function loadWeights(env) {
     return weightWarning(e) === null ? weights : { ...DEFAULT_WEIGHTS };
 }
 
-// Returns null when the configured weights are usable, or a human-readable
-// reason why they were rejected. A rejected set silently falls back to the
-// defaults rather than being applied: the RRS is only guaranteed to lie in
-// [0,100] when the weights sum to one, and an off-sum set would quietly move
-// the SAFE/MODERATE/CRITICAL boundaries. Callers should surface the reason.
+// Returns null if the weights are usable, else why they were rejected. The score
+// stays in [0,100] only when weights sum to one.
 function weightWarning(env) {
     const e = env || {};
     const values = [
@@ -57,18 +48,16 @@ function weightWarning(env) {
     return null;
 }
 
-// Map raw metrics of mixed units onto one 0-100 scale so they can be summed.
 function normalizeMetrics(raw) {
     return {
-        latency: Math.min(raw.latencyMs / 10, 100), // 0-1000ms -> 0-100
-        // 50% error rate saturates at 100; the 5% baseline reads as 10 (low risk).
+        latency: Math.min(raw.latencyMs / 10, 100),
+        // Saturates at a 50% error rate.
         errorRate: Math.min(raw.errorRatePercent * 2, 100),
         cpu: Math.min(raw.cpuPercent, 100),
         memory: Math.min(raw.memoryPercent, 100),
     };
 }
 
-// Resilience Risk Score: a weighted sum of the four normalized signals.
 function calculateRRS(normalized, weights) {
     const w = weights || DEFAULT_WEIGHTS;
     return (
@@ -79,18 +68,13 @@ function calculateRRS(normalized, weights) {
     );
 }
 
-// Classify the RRS into one of three observable system states.
 function classifySystem(rrs) {
     if (rrs < SAFE_THRESHOLD) return 'SAFE';
     if (rrs < CRITICAL_THRESHOLD) return 'MODERATE';
     return 'CRITICAL';
 }
 
-// Start-decision. There is no running fault with adjustable intensity yet, so the
-// only real lever is "start an experiment" or "do not start". MODERATE and
-// CRITICAL both mean "do not start new chaos" (MODERATE is still surfaced as a
-// distinct system state for observability). Genuine REDUCE/ABORT — tuning or
-// killing a running experiment mid-flight — lands with trajectory control.
+// MODERATE and CRITICAL both block new experiments; they differ for observability.
 function decisionFromState(state) {
     return state === 'SAFE' ? 'ALLOW_CHAOS' : 'BLOCK_CHAOS';
 }

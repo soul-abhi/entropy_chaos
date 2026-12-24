@@ -146,13 +146,13 @@ data:
         {
           "id": 4,
           "type": "stat",
-          "title": "Pods deleted by the gate",
+          "title": "Pods evicted by the gate",
           "gridPos": { "h": 5, "w": 5, "x": 15, "y": 0 },
           "datasource": { "type": "prometheus", "uid": "prometheus" },
           "targets": [
             {
               "refId": "A",
-              "expr": "risk_engine_chaos_actions_total{action=\"deleted\"}",
+              "expr": "risk_engine_chaos_actions_total{action=\"evicted\"}",
               "instant": true
             }
           ],
@@ -373,16 +373,38 @@ spec:
       labels:
         app: grafana
     spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 472
+        runAsGroup: 472
+        fsGroup: 472
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: grafana
-          image: grafana/grafana:10.4.5
+          image: grafana/grafana:13.4.1
           ports:
             - containerPort: 3000
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: 3000
           env:
             - name: GF_SECURITY_ADMIN_USER
-              value: admin
+              valueFrom:
+                secretKeyRef:
+                  name: grafana-credentials
+                  key: admin-user
             - name: GF_SECURITY_ADMIN_PASSWORD
-              value: admin
+              valueFrom:
+                secretKeyRef:
+                  name: grafana-credentials
+                  key: admin-password
             - name: GF_USERS_ALLOW_SIGN_UP
               value: "false"
             # Lands on the provisioned dashboard instead of Grafana's default home.
